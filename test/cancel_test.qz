@@ -20,9 +20,15 @@ data StandInPG(server: TCPServer, cancels: Atom[Array[Bytes]], close_cancels: Bo
   def serve(scope: Task::Scope) -> Void
     me = self
     scope.spawn do
-      loop do
-        sock = me.server.accept
-        scope.spawn { me.handle(sock) }
+      begin
+        loop do
+          sock = me.server.accept
+          scope.spawn { me.handle(sock) }
+        end
+      rescue IOError
+        # The test closed the server before cancelling the scope (pg#80):
+        # the loop ends, as `handle` does on a closed socket.
+        nil
       end
       nil
     end
@@ -74,15 +80,20 @@ data TLSStandIn(server: TCPServer, later: Atom[Int])
       tls = TLS::ServerConfig.new(certificate: File.read("test/fixtures/tls/server.pem"),
                                   private_key: File.read("test/fixtures/tls/server.key"))
       first = true
-      loop do
-        sock = me.server.accept
-        if first
-          first = false
-          scope.spawn { me.session(sock, tls) }
-        else
-          me.later.update { |n| n + 1 }
-          sock.close
+      begin
+        loop do
+          sock = me.server.accept
+          if first
+            first = false
+            scope.spawn { me.session(sock, tls) }
+          else
+            me.later.update { |n| n + 1 }
+            sock.close
+          end
         end
+      rescue IOError
+        # (The server closed by the test, pg#80.)
+        nil
       end
       nil
     end

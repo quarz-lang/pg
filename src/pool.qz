@@ -150,16 +150,20 @@ class Pool
   private def checkout -> Connection
     limit = @checkout_timeout
     deadline = limit ? Time.monotonic + limit : nil
+    # When the call began waiting for a connection (`pg.pool.wait`).
+    waited: Duration? = nil
     loop do
       raise ConnectionError.new("pool closed") if @freed.closed?
       reap
       if (entry = take)
+        Pool.report_wait(waited, @size) if waited
         return Connection.adopt(entry.lease)
       end
       n = @opened.get
       if n < @size
         next unless @opened.compare_and_set(n, n + 1)
         begin
+          Pool.report_wait(waited, @size) if waited
           return Connection.open(@config)
         rescue Exception => e
           # (A call that began waiting while this open was in flight may
@@ -169,8 +173,17 @@ class Pool
           raise e
         end
       end
+      waited ||= Time.monotonic
       wait_for_token(deadline)
     end
+  end
+
+  # :nodoc:
+  # The `pg.pool.wait` event of a call that waited since `since` and then
+  # got a connection.
+  def self.report_wait(since: Duration, size: Int) -> Void
+    Trace.event("pg.pool.wait", PoolWaitEvent.new((Time.monotonic - since).to_ms, size)) if Trace.on?
+    nil
   end
 
   # The most recently given back idle connection, taken out; nil for none.

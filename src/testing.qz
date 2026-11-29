@@ -31,11 +31,11 @@
 # class UsersTest < Test::Case
 #   SERVER = Atom[PG::Testing::Server | String].new("not started")
 #
-#   def self.startup
+#   override def self.startup
 #     SERVER.set(PG::Testing.start_or_reason)
 #   end
 #
-#   def self.shutdown
+#   override def self.shutdown
 #     case SERVER.get
 #     in PG::Testing::Server => s then s.stop
 #     else nil
@@ -81,7 +81,7 @@ module Testing
     # PG::Testing::Server.new("postgres://ann:pw@127.0.0.1:5432/shop", nil, "/usr/bin").inspect
     # # => "#<PG::Testing::Server url: \"postgres://ann:[FILTERED]@127.0.0.1:5432/shop\", dir: nil>"
     # ```
-    def inspect -> String
+    override def inspect -> String
       "#<PG::Testing::Server url: #{Server.masked(@url)}, dir: #{@dir.inspect}>"
     end
 
@@ -117,7 +117,7 @@ module Testing
       text.inspect
     end
 
-    def to_s -> String = inspect
+    override def to_s -> String = inspect
 
     # Whether it is a cluster of ours (whose `pg_hba.conf` has the lines
     # `start` was given), not PG_TEST_URL's server.

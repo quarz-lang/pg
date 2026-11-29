@@ -256,9 +256,9 @@ class Row
     h
   end
 
-  def inspect -> String = "#<PG::Row #{to_h.inspect}>"
+  override def inspect -> String = "#<PG::Row #{to_h.inspect}>"
 
-  def to_s -> String = inspect
+  override def to_s -> String = inspect
 
   # Text as an Int (`-42`).
   def self.parse_int(text: String) -> Int

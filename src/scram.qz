@@ -56,7 +56,7 @@ class Scram
   end
 
   # The exchange without its password and the keys derived from it.
-  def inspect -> String = "#<PG::Scram verified: #{@verified}>"
+  override def inspect -> String = "#<PG::Scram verified: #{@verified}>"
 
   # The first message: the GS2 header and the bare part.
   def client_first -> String = "n,,#{first_bare}"

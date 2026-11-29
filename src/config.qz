@@ -48,7 +48,7 @@ data Config(
 )
   # The configuration as text, the password left out (a configuration is
   # logged, interpolated and printed).
-  def inspect -> String
+  override def inspect -> String
     shown = password.nil? ? "nil" : "\"[FILTERED]\""
     "#<PG::Config host: #{host.inspect}, port: #{port}, user: #{user.inspect}, password: #{shown}, " \
       "database: #{database.inspect}, application_name: #{application_name.inspect}, " \
@@ -56,7 +56,7 @@ data Config(
       "require_auth: #{require_auth.inspect}>"
   end
 
-  def to_s -> String = inspect
+  override def to_s -> String = inspect
 
   # The methods libpq's `require_auth` text allows: a comma-separated list
   # of `password`, `md5`, `scram-sha-256`, `none`, `gss` and `sspi`, or of

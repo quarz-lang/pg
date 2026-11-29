@@ -129,8 +129,8 @@ class Pool
   def query(sql: String, params: Array[Object?] = []) -> Result = with { |c| c.query(sql, params) }
 
   # [PG::Connection#transaction] on a connection of the pool.
-  def transaction[R](&blk: (Connection) -> R) -> R
-    with { |c| c.transaction(&blk) }
+  def transaction[R](&: (Connection) -> R) -> R
+    with { |c| c.transaction { |tx| yield tx } }
   end
 
   # How many connections are open, idle or in use.

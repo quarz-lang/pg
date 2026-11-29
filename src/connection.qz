@@ -776,16 +776,19 @@ class Connection
   # Reported as `pg.transaction` when something listens
   # ([PG::TransactionEvent]), with BEGIN, COMMIT and ROLLBACK as `pg.query`
   # operations inside it.
-  def transaction[R](&blk: (Connection) -> R) -> R =
-    Trace.on? ? traced_transaction(&blk) : run_transaction(&blk)
+  #
+  # (The block stays anonymous, as before tracing: a caller may `yield`
+  # inside it.)
+  def transaction[R](&: (Connection) -> R) -> R =
+    Trace.on? ? traced_transaction { |c| yield c } : run_transaction { |c| yield c }
 
   # :nodoc:
-  private def traced_transaction[R](&blk: (Connection) -> R) -> R
+  private def traced_transaction[R](&: (Connection) -> R) -> R
     start = TransactionEvent.new(@config.database, @config.host, @config.port, nil)
     Trace.span("pg.transaction", start, kind: :internal) do |span|
       committed = false
       begin
-        r = run_transaction(&blk)
+        r = run_transaction { |c| yield c }
         committed = true
         r
       ensure

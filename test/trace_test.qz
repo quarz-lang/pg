@@ -89,7 +89,8 @@ class TraceTest < Test::Case
     c&.close
     assert_equal(["pg.connect", "pg.query", "pg.query", "pg.query"], records.map(&:name))
     connect = attrs(records[0].last)
-    assert_equal("127.0.0.1", connect["host"])
+    # (The URL's host: PG_TEST_URL's on CI, `localhost` there.)
+    assert_equal(PG.parse_url(url).host, connect["host"])
     assert_equal("false", connect["tls"])
     assert_nil(connect["sqlstate"]?)
     # exec: one operation for its two statements, the simple protocol.
@@ -158,6 +159,45 @@ class TraceTest < Test::Case
     assert_equal(["ArgumentError", "-", "-"], txs.map { |r| r.error || "-" })
     rollbacks = records.count { |r| r.name == "pg.query" && attrs(r.last)["statement"] == "ROLLBACK" }
     assert_equal(3, rollbacks)
+  end
+
+  # A transaction whose statement failed inside it, the block rescuing
+  # the error and returning: COMMIT finds it aborted and raises 25P02, so
+  # the operation ends rolled back, with that error.
+  def test_a_transaction_aborted_inside
+    c = PG.connect(url)
+    records = Trace::Testing.record do
+      err = assert_raise(PG::ServerError) do
+        c.transaction do |tx|
+          begin
+            tx.query("SELECT 1/0")
+          rescue PG::ServerError
+            nil
+          end
+          1
+        end
+      end
+      assert_equal("25P02", err.as(PG::ServerError).code)
+    end
+    c.close
+    tx = named(records, "pg.transaction")[0]
+    assert_equal("rolled_back", attrs(tx.last)["outcome"])
+    assert_equal("PG::ServerError", tx.error)
+  end
+
+  # A caller that yields inside the transaction's block (rotor's adapter
+  # does), on a connection and through a pool: the block stays anonymous.
+  def through(c: PG::Connection, &: (PG::Connection) -> Int) -> Int = c.transaction { |t| yield t }
+
+  def test_a_caller_yields_inside_a_transaction
+    c = PG.connect(url)
+    u = url
+    records = Trace::Testing.record do
+      assert_equal(1, through(c) { |t| t.query("SELECT 1").rows.size })
+      assert_equal(2, PG::Pool.open(u, size: 1) { |pool| pool.transaction { |t| t.query("SELECT 1").rows.size + 1 } })
+    end
+    c.close
+    assert_equal(["committed", "committed"], named(records, "pg.transaction").map { |r| attrs(r.last)["outcome"] })
   end
 
   def returning(c: PG::Connection) -> Int

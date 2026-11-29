@@ -57,11 +57,19 @@ class TraceTest < Test::Case
     out.reject(&:empty?)
   end
 
+  # No attribute holds the user or the password. `database` is checked
+  # apart: it is exactly the database the URL names (absent when it names
+  # none), which may be spelt like the user (CI's server: `postgres` for
+  # both).
   def assert_no_secrets(records: Array[Trace::Testing::Record]) -> Void
+    named = PG.parse_url(url).database
     records.each do |r|
       [r.payload, r.last].each do |p|
-        p.attributes.each do |k, v|
-          secrets.each { |s| assert_false(v.to_s.include?(s), "#{r.name} #{k} holds a secret") }
+        a = attrs(p)
+        assert_equal(named, a["database"]?, "#{r.name} database")
+        a.each do |k, v|
+          next if k == "database"
+          secrets.each { |s| assert_false(v.include?(s), "#{r.name} #{k} holds a secret") }
         end
       end
     end

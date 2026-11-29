@@ -780,7 +780,7 @@ class Connection
   # (The block stays anonymous, as before tracing: a caller may `yield`
   # inside it.)
   def transaction[R](&: (Connection) -> R) -> R =
-    Trace.on? ? traced_transaction { |c| yield c } : run_transaction { |c| yield c }
+    Trace.on? ? traced_transaction(&) : run_transaction(&)
 
   # :nodoc:
   private def traced_transaction[R](&: (Connection) -> R) -> R

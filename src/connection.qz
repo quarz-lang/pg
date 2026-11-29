@@ -159,6 +159,9 @@ class Connection
   var @channels: Set[String] = Set[String].new
   var @unsure: Bool = false
   var @route: CancelRoute = CancelRoute.new(nil, nil)
+  # Whether the last [#query] found its statement prepared already (for
+  # its `pg.query` payload).
+  var @last_cached: Bool = false
 
   # The connection without its cancel key and its configuration's
   # password ([PG::Config#inspect]).
@@ -166,8 +169,27 @@ class Connection
     "#<PG::Connection process_id: #{@process_id}, closed: #{@closed}, config: #{@config.inspect}>"
   end
 
-  # Connects with `config` and authenticates (see [PG.connect]).
-  def self.open(config: Config) -> Connection
+  # Connects with `config` and authenticates (see [PG.connect]). Reported
+  # as `pg.connect` when something listens ([PG::ConnectEvent]).
+  def self.open(config: Config) -> Connection = Trace.on? ? traced_open(config) : open_untraced(config)
+
+  # :nodoc:
+  private def self.traced_open(config: Config) -> Connection
+    start = ConnectEvent.new(config.database, config.host, config.port, nil, nil)
+    Trace.span("pg.connect", start, kind: :client) do |span|
+      begin
+        conn = open_untraced(config)
+        span.set(start.with(tls: conn.tls?))
+        conn
+      rescue ServerError => e
+        span.set(start.with(sqlstate: e.code))
+        raise e
+      end
+    end
+  end
+
+  # :nodoc:
+  private def self.open_untraced(config: Config) -> Connection
     if (limit = config.connect_timeout)
       begin
         Task.timeout(limit) { start(config) }
@@ -586,8 +608,30 @@ class Connection
   # Cancelled or Timeout as before.
   def exec(sql: String) -> Result = exec_all(sql).last? || Result.new([], [], "")
 
-  # As [#exec], but returns every statement's result, in order.
-  def exec_all(sql: String) -> Array[Result]
+  # As [#exec], but returns every statement's result, in order. Reported
+  # as one `pg.query` when something listens ([PG::QueryEvent], protocol
+  # `"simple"`).
+  def exec_all(sql: String) -> Array[Result] = Trace.on? ? traced_exec_all(sql) : run_exec_all(sql)
+
+  # :nodoc:
+  private def traced_exec_all(sql: String) -> Array[Result]
+    start = QueryEvent.start(sql, "simple", 0, @config)
+    Trace.span("pg.query", start, kind: :client) do |span|
+      begin
+        results = run_exec_all(sql)
+        rows = 0
+        results.each { |r| rows += r.rows.size }
+        span.set(start.with(rows: rows, command: QueryEvent.verb(results.last?&.command_tag || "")))
+        results
+      rescue ServerError => e
+        span.set(start.with(sqlstate: e.code))
+        raise e
+      end
+    end
+  end
+
+  # :nodoc:
+  private def run_exec_all(sql: String) -> Array[Result]
     results: Array[Result] = []
     columns: Array[Field] = []
     rows: Array[Row] = []
@@ -628,7 +672,26 @@ class Connection
   # table altered) outside a transaction, is prepared again and the call
   # retried once; inside a transaction the 0A000 is raised (the
   # transaction is aborted), and the next call prepares it again.
-  def query(sql: String, params: Array[Object?] = []) -> Result = run_query(sql, params, true)
+  #
+  # Reported as `pg.query` when something listens ([PG::QueryEvent],
+  # protocol `"extended"`; the parameters counted, never their values).
+  def query(sql: String, params: Array[Object?] = []) -> Result =
+    Trace.on? ? traced_query(sql, params) : run_query(sql, params, true)
+
+  # :nodoc:
+  private def traced_query(sql: String, params: Array[Object?]) -> Result
+    start = QueryEvent.start(sql, "extended", params.size, @config)
+    Trace.span("pg.query", start, kind: :client) do |span|
+      begin
+        r = run_query(sql, params, true)
+        span.set(start.with(rows: r.rows.size, command: QueryEvent.verb(r.command_tag), cached: @last_cached))
+        r
+      rescue ServerError => e
+        span.set(start.with(sqlstate: e.code, cached: @last_cached))
+        raise e
+      end
+    end
+  end
 
   private def run_query(sql: String, params: Array[Object?], again: Bool) -> Result
     values = params.map { |p| Connection.encode(p) }
@@ -641,6 +704,7 @@ class Connection
     rows: Array[Row] = []
     tag = ""
     cached = @statements.enabled? ? @statements.lookup(key) : nil
+    @last_cached = !cached.nil?
     name = cached || (@statements.enabled? ? @statements.next_name : "")
     # The messages that may raise (a NUL in the SQL, too many parameters)
     # are made before the cache gives up the statements it evicts.
@@ -680,7 +744,10 @@ class Connection
                 else
                   false
                 end
-        return run_query(sql, params, false) if stale && again
+        if stale && again
+          Trace.event("pg.query.reprepared") if Trace.on?
+          return run_query(sql, params, false)
+        end
       end
       raise e
     ensure
@@ -705,7 +772,30 @@ class Connection
   # block's value. Raises [PG::TransactionError] when the connection is in
   # a transaction already: there are no nested transactions (no
   # savepoints) yet.
-  def transaction[R](&: (Connection) -> R) -> R
+  #
+  # Reported as `pg.transaction` when something listens
+  # ([PG::TransactionEvent]), with BEGIN, COMMIT and ROLLBACK as `pg.query`
+  # operations inside it.
+  def transaction[R](&blk: (Connection) -> R) -> R =
+    Trace.on? ? traced_transaction(&blk) : run_transaction(&blk)
+
+  # :nodoc:
+  private def traced_transaction[R](&blk: (Connection) -> R) -> R
+    start = TransactionEvent.new(@config.database, @config.host, @config.port, nil)
+    Trace.span("pg.transaction", start, kind: :internal) do |span|
+      committed = false
+      begin
+        r = run_transaction(&blk)
+        committed = true
+        r
+      ensure
+        span.set(start.with(outcome: committed ? "committed" : "rolled_back"))
+      end
+    end
+  end
+
+  # :nodoc:
+  private def run_transaction[R](&: (Connection) -> R) -> R
     unless @status == "I"
       raise TransactionError.new("already in a transaction: nested transactions are not supported yet")
     end
@@ -1189,6 +1279,7 @@ class Connection
     config = @config
     route = @route
     request = Frontend.cancel_request(@process_id, @secret)
+    Trace.event("pg.cancel") if Trace.on?
     Task.uncancellable do
       begin
         Task.timeout(CANCEL_TIMEOUT) { Connection.send_cancel(config, route, request) }

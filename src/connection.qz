@@ -116,10 +116,10 @@ data Lease(
 )
   # The lease without its cancel key (`secret`) and its configuration's
   # password ([PG::Config#inspect]).
-  def inspect -> String = "#<PG::Lease process_id: #{process_id}, config: #{config.inspect}>"
+  override def inspect -> String = "#<PG::Lease process_id: #{process_id}, config: #{config.inspect}>"
 
   # :ditto:
-  def to_s -> String = inspect
+  override def to_s -> String = inspect
 end
 
 # :nodoc:
@@ -162,7 +162,7 @@ class Connection
 
   # The connection without its cancel key and its configuration's
   # password ([PG::Config#inspect]).
-  def inspect -> String
+  override def inspect -> String
     "#<PG::Connection process_id: #{@process_id}, closed: #{@closed}, config: #{@config.inspect}>"
   end
 

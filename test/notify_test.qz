@@ -4,11 +4,11 @@ require "test"
 class NotifyTest < Test::Case
   SERVER = Atom[PG::Testing::Server | String].new("not started")
 
-  def self.startup
+  override def self.startup
     SERVER.set(PG::Testing.start_or_reason)
   end
 
-  def self.shutdown
+  override def self.shutdown
     case SERVER.get
     in PG::Testing::Server => s then s.stop
     else nil

@@ -115,13 +115,13 @@ class CancelTest < Test::Case
   SERVER = Atom[PG::Testing::Server | String].new("not started")
   SSL = Atom[PG::Testing::Server | String].new("not started")
 
-  def self.startup
+  override def self.startup
     SERVER.set(PG::Testing.start_or_reason)
     SSL.set(PG::Testing.start_or_reason(certificate: File.read("test/fixtures/tls/server.pem"),
                                         private_key: File.read("test/fixtures/tls/server.key")))
   end
 
-  def self.shutdown
+  override def self.shutdown
     [SERVER, SSL].each do |a|
       case a.get
       in PG::Testing::Server => s then s.stop

@@ -6,11 +6,11 @@ require "test"
 class QueryTest < Test::Case
   SERVER = Atom[PG::Testing::Server | String].new("not started")
 
-  def self.startup
+  override def self.startup
     SERVER.set(PG::Testing.start_or_reason(hba: ["host all md5_user 127.0.0.1/32 md5", "host all clear_user 127.0.0.1/32 password"]))
   end
 
-  def self.shutdown
+  override def self.shutdown
     case SERVER.get
     in PG::Testing::Server => s then s.stop
     else nil
@@ -32,7 +32,7 @@ class QueryTest < Test::Case
 
   var @opened: Array[PG::Connection] = []
 
-  def teardown
+  override def teardown
     @opened.each(&:close)
   end
 

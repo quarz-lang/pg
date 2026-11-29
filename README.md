@@ -322,18 +322,6 @@ end
   the call raises its own Cancelled or Timeout. No cancel is sent while
   waiting for a notification, or for a statement that has finished.
 
-- Tracing through the standard `Trace` module (`require "trace"`):
-  `pg.query` for each [PG::Connection#query], [PG::Connection#exec] and
-  `exec_all` (one for all of a call's statements), `pg.connect`,
-  `pg.transaction` (its BEGIN, COMMIT and ROLLBACK inside it), and the
-  events `pg.pool.wait` (a call that waited for a connection),
-  `pg.cancel` and `pg.query.reprepared`. Their payloads give the SQL
-  text as written, the protocol, the number of parameters, the row count,
-  the command, a failure's SQLSTATE, the host, the port and the database
-  the URL names; never the user, the password, a parameter's value or an
-  error's message (`src/trace.qz` lists them). With nothing subscribed
-  each costs one `Trace.on?` check.
-
 Not yet: COPY, client certificates, channel binding.
 
 ## Differences from libpq

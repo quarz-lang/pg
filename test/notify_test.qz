@@ -23,7 +23,7 @@ class NotifyTest < Test::Case
   end
 
   # Runs the block with a listener and a notifier, closed afterwards.
-  def pair(&: (PG::Connection, PG::Connection) -> Void) -> Void
+  def pair(&: (PG::Connection, PG::Connection) -> Void)
     listener = PG.connect(url)
     notifier = PG.connect(url)
     begin
@@ -73,7 +73,7 @@ class NotifyTest < Test::Case
   # (no authentication, idle), then, for each of `parts`, waits its
   # pause and writes its bytes, and holds the connection until `release`
   # gets a value (or 5 seconds pass).
-  def stand_in(parts: Array[[Duration, Bytes]], release: Channel[Nil], &: (PG::Connection) -> Void) -> Void
+  def stand_in(parts: Array[[Duration, Bytes]], release: Channel[Nil], &: (PG::Connection) -> Void)
     server = TCPServer.new("127.0.0.1", 0)
     port = server.local_address.port
     Task.scope do |scope|

@@ -17,7 +17,7 @@ data StandInPG(server: TCPServer, cancels: Atom[Array[Bytes]], close_cancels: Bo
   def url -> String = "postgres://u@127.0.0.1:#{port}/d?sslmode=disable&require_auth=none"
 
   # Serves connections until the scope ends.
-  def serve(scope: Task::Scope) -> Void
+  def serve(scope: Task::Scope)
     me = self
     scope.spawn do
       begin
@@ -32,10 +32,9 @@ data StandInPG(server: TCPServer, cancels: Atom[Array[Bytes]], close_cancels: Bo
       end
       nil
     end
-    nil
   end
 
-  def handle(sock: TCPSocket) -> Void
+  def handle(sock: TCPSocket)
     head = sock.read_bytes(8)
     return nil if head.size < 8
     size = (head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3]
@@ -61,7 +60,6 @@ data StandInPG(server: TCPServer, cancels: Atom[Array[Bytes]], close_cancels: Bo
     sock.close
     nil
   rescue IOError, SystemCallError
-    nil
   end
 end
 
@@ -74,7 +72,7 @@ data TLSStandIn(server: TCPServer, later: Atom[Int])
 
   def port -> Int = server.local_address.port
 
-  def serve(scope: Task::Scope) -> Void
+  def serve(scope: Task::Scope)
     me = self
     scope.spawn do
       tls = TLS::ServerConfig.new(certificate: File.read("test/fixtures/tls/server.pem"),
@@ -97,10 +95,9 @@ data TLSStandIn(server: TCPServer, later: Atom[Int])
       end
       nil
     end
-    nil
   end
 
-  def session(sock: TCPSocket, tls: TLS::ServerConfig) -> Void
+  def session(sock: TCPSocket, tls: TLS::ServerConfig)
     return nil if sock.read_bytes(8).size < 8
     sock.write(b"S")
     io = tls.accept(sock)
@@ -116,7 +113,6 @@ data TLSStandIn(server: TCPServer, later: Atom[Int])
     end
     nil
   rescue IOError, SystemCallError
-    nil
   end
 end
 

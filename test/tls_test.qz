@@ -10,7 +10,7 @@ module TlsFixtures
 
   # A `~/.postgresql/root.crt` makes the connections without
   # `sslrootcert` verify against it: their tests omit then.
-  def self.no_home_roots(test: Test::Case) -> Void
+  def self.no_home_roots(test: Test::Case)
     home = ENV["HOME"]? || ""
     if !home.empty? && File.exist?("#{home}/.postgresql/root.crt")
       test.omit("#{home}/.postgresql/root.crt would verify this connection")
@@ -293,7 +293,7 @@ end
 class TlsClientTest < Test::Case
   # Runs the block with the port of a server that reads the SSL request,
   # answers `reply`, and closes the connection `hold` later.
-  def against(reply: Bytes, hold: Duration = 100.ms, &: (Int) -> Void) -> Void
+  def against(reply: Bytes, hold: Duration = 100.ms, &: (Int) -> Void)
     server = TCPServer.new("127.0.0.1", 0)
     port = server.local_address.port
     request = Task.scope do |scope|

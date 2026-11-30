@@ -89,12 +89,11 @@ class Pool
   end
 
   # :nodoc:
-  def self.check(size: Int, idle_timeout: Duration?) -> Void
+  def self.check(size: Int, idle_timeout: Duration?)
     raise ArgumentError.new("a pool of #{size} connections") if size < 1
     if idle_timeout && idle_timeout <= 0.seconds
       raise ArgumentError.new("an idle timeout is positive, not #{idle_timeout}")
     end
-    nil
   end
 
   # Runs the block with a new pool (see [.new]), and closes the pool when
@@ -142,7 +141,7 @@ class Pool
   # Closes the idle connections now, and the others when they are given
   # back; later calls raise [PG::ConnectionError]. Closing again does
   # nothing.
-  def close -> Void
+  def close
     @freed.close
     drain
   end
@@ -181,9 +180,8 @@ class Pool
   # :nodoc:
   # The `pg.pool.wait` event of a call that waited since `since` and then
   # got a connection.
-  def self.report_wait(since: Duration, size: Int) -> Void
+  def self.report_wait(since: Duration, size: Int)
     Trace.event("pg.pool.wait", PoolWaitEvent.new((Time.monotonic - since).to_ms, size)) if Trace.on?
-    nil
   end
 
   # The most recently given back idle connection, taken out; nil for none.
@@ -200,7 +198,7 @@ class Pool
   # (`Time.monotonic`; nil for no limit), then raises `PoolTimeout`;
   # returns at once when the pool closed (the caller sees it). A token
   # left when a wait times out stays for another waiter.
-  private def wait_for_token(deadline: Duration?) -> Void
+  private def wait_for_token(deadline: Duration?)
     unless deadline
       begin
         @freed.receive
@@ -222,10 +220,9 @@ class Pool
       end
     end
     raise PoolTimeout.new("no connection free within #{@checkout_timeout}") if timed_out
-    nil
   end
 
-  private def checkin(conn: Connection) -> Void
+  private def checkin(conn: Connection)
     quiet(conn)
     lease = conn.release
     unless lease
@@ -248,7 +245,7 @@ class Pool
   end
 
   # Closes the idle connections given back longer than `idle_timeout` ago.
-  private def reap -> Void
+  private def reap
     limit = @idle_timeout
     return if limit.nil?
     cutoff = Time.monotonic - limit
@@ -264,7 +261,7 @@ class Pool
   end
 
   # Closes every idle connection.
-  private def drain -> Void
+  private def drain
     taken: Array[Idle] = []
     @idle.update do |stack|
       taken = stack
@@ -277,7 +274,7 @@ class Pool
   # back a transaction left open, which would undo it), and the
   # notifications it received are dropped: its next user gets none it
   # did not ask for. One that cannot is closed.
-  private def quiet(conn: Connection) -> Void
+  private def quiet(conn: Connection)
     return if conn.closed?
     if conn.listening?
       conn.exec("ROLLBACK") unless conn.transaction_status == :idle
@@ -290,14 +287,14 @@ class Pool
   end
 
   # Tells a waiter, if any, that a connection may be taken or opened.
-  private def wake -> Void
+  private def wake
     @freed.try_send(nil)
   rescue Channel::Closed
   end
 
   # Closes an idle connection; the count drops even when the caller is
   # cancelled meanwhile.
-  private def discard(lease: Lease) -> Void
+  private def discard(lease: Lease)
     Task.uncancellable { Connection.adopt(lease).close }
   ensure
     @opened.update { |k| k - 1 }

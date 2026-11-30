@@ -75,14 +75,14 @@ class StatementCache
   # Makes room for one more statement: the least recently used beyond
   # the capacity is queued to be closed, so that the request preparing
   # the new one closes it first.
-  def make_room -> Void
+  def make_room
     while @order.size >= @capacity && !@order.empty?
       forget(@order[0])
     end
   end
 
   # Drops `sql`'s statement, queuing it to be closed on the server.
-  def forget(sql: String) -> Void
+  def forget(sql: String)
     if (name = @names[sql]?)
       @to_close = @to_close.push(name)
     end
@@ -90,14 +90,14 @@ class StatementCache
   end
 
   # Drops `sql`'s statement without closing it (the server has none).
-  def drop(sql: String) -> Void
+  def drop(sql: String)
     @names = @names.reject { |k, _| k == sql }
     @order = @order.reject { |s| s == sql }
   end
 
   # Drops every statement without closing them (`DISCARD ALL`,
   # `DEALLOCATE ALL`: the server closed them).
-  def clear -> Void
+  def clear
     @names = {}
     @order = []
     @to_close = []

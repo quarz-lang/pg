@@ -83,7 +83,7 @@ end
 # Raises `ArgumentError` for a channel name the server cannot take as
 # given: empty, holding a NUL, or of 64 bytes or more (an identifier
 # that long is cut to 63 bytes, and `pg_notify` refuses it).
-def check_channel(name: String) -> Void
+def check_channel(name: String)
   raise ArgumentError.new("an empty channel name") if name.empty?
   raise ArgumentError.new("a channel name holding a NUL") if name.include?("\x00")
   raise ArgumentError.new("a channel name of #{name.bytesize} bytes: 63 at most") if name.bytesize > 63
@@ -448,7 +448,7 @@ class Connection
   #
   # Listen through this method rather than `exec("LISTEN ...")`: only it
   # is tracked ([#listening?]), which [PG::Pool] relies on.
-  def listen(channel: String) -> Void
+  def listen(channel: String)
     exec("LISTEN #{Connection.quote_ident(channel)}")
     @channels = @channels.add(channel)
   end
@@ -456,7 +456,7 @@ class Connection
   # Stops listening to `channel` (UNLISTEN). Notifications already
   # received stay queued. Raises [ArgumentError] for a name [#listen]
   # refuses.
-  def unlisten(channel: String) -> Void
+  def unlisten(channel: String)
     exec("UNLISTEN #{Connection.quote_ident(channel)}")
     @channels = @channels.delete(channel)
     @unsure = true unless @status == "I"
@@ -464,7 +464,7 @@ class Connection
 
   # Stops listening to every channel (`UNLISTEN *`), whichever way it was
   # listened to. Notifications already received stay queued.
-  def unlisten_all -> Void
+  def unlisten_all
     exec("UNLISTEN *")
     @channels = Set[String].new
     @unsure = @status != "I"
@@ -482,10 +482,9 @@ class Connection
   # back. Raises [ArgumentError] for a channel name [#listen] refuses,
   # and [PG::ServerError] for what the server refuses (a payload of 8000
   # bytes or more).
-  def notify(channel: String, payload: String = "") -> Void
+  def notify(channel: String, payload: String = "")
     ::check_channel(channel)
     query("SELECT pg_notify($1, $2)", [channel, payload])
-    nil
   end
 
   # The notifications received so far and not yet taken, oldest first,
@@ -583,7 +582,7 @@ class Connection
 
   # Calls the block with each notice or warning the server sends (its
   # fields, as [PG::ServerError#fields]); without a handler they are dropped.
-  def on_notice(&handler: (Hash[String, String]) -> Void) -> Void
+  def on_notice(&handler: (Hash[String, String]) -> Void)
     @notice_handler = handler
   end
 
@@ -985,7 +984,7 @@ class Connection
   # sends a CancelRequest first (`cancel_quietly`). The connection is
   # closed even then: it runs nothing afterwards, so a cancel that comes
   # late cannot stop a next statement.
-  private def converse(request: Bytes, &handle: (Backend) -> Void) -> Void
+  private def converse(request: Bytes, &handle: (Backend) -> Void)
     error: ServerError? = nil
     done = false
     sent = false
@@ -1032,7 +1031,7 @@ class Connection
   # Rolls back the transaction `#transaction` began, unless the
   # connection broke (the server then rolls it back itself). Errors are
   # dropped: the block's exception, if any, is the one to report.
-  private def rollback_quietly -> Void
+  private def rollback_quietly
     return if @closed
     exec("ROLLBACK")
   rescue Exception
@@ -1046,7 +1045,7 @@ class Connection
 
   # Ends the session: tells the server, and closes the socket. Closing a
   # closed connection does nothing.
-  def close -> Void
+  def close
     return if @closed
     @closed = true
     begin
@@ -1059,7 +1058,7 @@ class Connection
 
   # The startup exchange: authentication, then the session's parameters,
   # up to the first ReadyForQuery. Called by [PG.connect].
-  def startup -> Void
+  def startup
     # The readers of `PG::Row` read ISO dates and floats in full.
     params = { "user" => @config.user, "client_encoding" => "UTF8", "DateStyle" => "ISO",
                "extra_float_digits" => "3" }
@@ -1109,7 +1108,7 @@ class Connection
   # does not list it or, without `require_auth`, when the server is not
   # authenticated and the method would give it something (an md5 value
   # to guess the password from, or the session without any check).
-  private def allow_method(method: Symbol) -> Void
+  private def allow_method(method: Symbol)
     shown = {password: "a password in clear", md5: "md5 password authentication",
              scram_sha_256: "SCRAM-SHA-256", none: "no authentication"}[method]? || method.to_s
     if (allowed = @config.require_auth)
@@ -1123,7 +1122,7 @@ class Connection
                                   "(a unix socket, or TLS verified against roots); pass require_auth: \"#{name}\" to allow it")
   end
 
-  private def authenticate -> Void
+  private def authenticate
     scram: Scram? = nil
     # Whether the server sent its SCRAM challenge (SASLContinue).
     continued = false
@@ -1193,7 +1192,7 @@ class Connection
 
   # A server that started SCRAM and then asks for a weaker method is not
   # followed.
-  private def refuse_after_sasl(scram: Scram?) -> Void
+  private def refuse_after_sasl(scram: Scram?)
     raise AuthenticationError.new("the server changed the authentication method during SCRAM") if scram
   end
 
@@ -1206,7 +1205,7 @@ class Connection
   end
 
   # Sends `bytes`; a failure breaks the connection.
-  private def send(bytes: Bytes) -> Void
+  private def send(bytes: Bytes)
     raise ConnectionError.new("the connection is closed") if @closed
     @io.write(bytes)
   rescue IOError, SystemCallError => e
@@ -1273,7 +1272,7 @@ class Connection
   # (never in clear then), within [CANCEL_TIMEOUT], even in a task being
   # cancelled. Never raises: a cancel that cannot be sent leaves the
   # statement to the server, as closing the session does.
-  private def cancel_quietly -> Void
+  private def cancel_quietly
     # (A session over TLS whose route has no TLS configuration, one built
     # by hand or adopted from a lease made without it, would cancel in
     # clear: it sends nothing.)
@@ -1290,14 +1289,13 @@ class Connection
         nil
       end
     end
-    nil
   end
 
   # :nodoc:
   # Sends `request` (a CancelRequest) as `cancel_quietly` says, and waits
   # for the server to close the connection, so that the cancel is taken
   # before the session's socket closes. Raises what the socket raises.
-  def self.send_cancel(config: Config, route: CancelRoute, request: Bytes) -> Void
+  def self.send_cancel(config: Config, route: CancelRoute, request: Bytes)
     io: IO = if config.host.start_with?("/")
                UNIXSocket.new("#{config.host}/.s.PGSQL.#{config.port}")
              elsif (peer = route.peer)
@@ -1324,7 +1322,6 @@ class Connection
       rescue IOError, SystemCallError
       end
     end
-    nil
   end
 
   private def broken(message: String) -> Nothing
@@ -1333,7 +1330,7 @@ class Connection
     raise ConnectionError.new(message)
   end
 
-  private def close_io -> Void
+  private def close_io
     @io.close
   rescue IOError, SystemCallError
   end

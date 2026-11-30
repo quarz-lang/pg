@@ -143,7 +143,7 @@ module Testing
 
     # Stops a cluster of ours and removes its directory; nothing for
     # PG_TEST_URL's.
-    def stop -> Void
+    def stop
       dir = @dir
       return unless dir
       Process.run("#{@bin}/pg_ctl", "-D", "#{dir}/data", "-m", "immediate", "-w", "stop")
@@ -244,7 +244,7 @@ module Testing
   # `text` for inside a quoted string of postgresql.conf.
   private def self.quote(text: String) -> String = text.gsub("'", "''")
 
-  private def self.run(*command: String) -> Void
+  private def self.run(*command: String)
     out = Process.run(*command)
     raise Error.new("#{command.first} failed: #{out.stderr}") unless out.success?
   end

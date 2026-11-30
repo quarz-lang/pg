@@ -148,7 +148,7 @@ module Wire
     # The bytes not read yet, all of them.
     def rest -> Bytes = bytes(remaining)
 
-    private def need(n: Int) -> Void
+    private def need(n: Int)
       if remaining < n
         raise ProtocolError.new("a message ends #{n - remaining} bytes early")
       end

@@ -61,7 +61,7 @@ class TraceTest < Test::Case
   # apart: it is exactly the database the URL names (absent when it names
   # none), which may be spelt like the user (CI's server: `postgres` for
   # both).
-  def assert_no_secrets(records: Array[Trace::Testing::Record]) -> Void
+  def assert_no_secrets(records: Array[Trace::Testing::Record])
     named = PG.parse_url(url).database
     records.each do |r|
       [r.payload, r.last].each do |p|
@@ -73,7 +73,6 @@ class TraceTest < Test::Case
         end
       end
     end
-    nil
   end
 
   def test_nothing_recorded_outside_a_recorder

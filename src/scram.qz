@@ -95,7 +95,7 @@ class Scram
   # Checks the server's final message, which proves that the server knows
   # the password too. Raises [PG::AuthenticationError] when it does not,
   # or reports an error (`e=`).
-  def verify(server_final: String) -> Void
+  def verify(server_final: String)
     expected = @server_signature || fail("the final message before the client's")
     attrs = attributes(server_final)
     if (e = attrs["e"]?)

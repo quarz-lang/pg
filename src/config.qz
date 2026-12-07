@@ -418,7 +418,7 @@ extension Config
         i += 1
       end
     end
-    b.to_bytes.decode? || raise(ArgumentError.new("a %-escape that is not UTF-8 in a connection URL"))
+    b.drain.decode? || raise(ArgumentError.new("a %-escape that is not UTF-8 in a connection URL"))
   end
 
   # The `sslmode` a URL spells (`verify-full`), as a Symbol

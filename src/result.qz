@@ -295,7 +295,7 @@ class Row
     raise ArgumentError.new("an array with explicit bounds: #{raw.decode.inspect}") if n > 0 && raw[0] == 91
     raise ArgumentError.new("not an array: #{raw.decode.inspect}") unless n >= 2 && raw[0] == 123 && raw[n - 1] == 125
     out = Array::Builder[String?].new
-    return out.to_a if n == 2
+    return out.drain if n == 2
     i = 1
     # (The next backslash and quote, each searched again only once
     # passed.)
@@ -334,7 +334,7 @@ class Row
       raise ArgumentError.new("malformed array: #{raw.decode.inspect}") unless raw[i] == 44
       i += 1
     end
-    out.to_a
+    out.drain
   end
 
   # bytea's hex output (`\x0aff`) as Bytes.

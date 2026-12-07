@@ -715,7 +715,7 @@ class Connection
     b << body
     parsed = false
     begin
-      converse(b.to_bytes) do |m|
+      converse(b.drain) do |m|
         case m
         in Backend::ParseComplete
           parsed = true

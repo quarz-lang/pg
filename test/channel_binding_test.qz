@@ -73,11 +73,25 @@ class ChannelBindingTest < Test::Case
   # No binding for an Ed25519 certificate: `prefer` fails too, as libpq
   # does, and says what to do.
   def test_a_certificate_without_a_binding
-    ["prefer", "require"].each do |mode|
-      e = assert_raise(PG::AuthenticationError) { PG.connect(url(ED25519, "sslmode=require&channel_binding=#{mode}")) }
-      assert_match(/gives no channel binding .* channel_binding=disable/, e.message)
-    end
+    e = assert_raise(PG::AuthenticationError) { PG.connect(url(ED25519, "sslmode=require")) }
+    assert_match(/gives no channel binding .*; pass channel_binding=disable/, e.message)
+    e = assert_raise(PG::AuthenticationError) { PG.connect(url(ED25519, "sslmode=require&channel_binding=require")) }
+    assert_match(/gives no channel binding .*; channel_binding=require needs a certificate/, e.message)
     assert_equal(1, one(url(ED25519, "sslmode=require&channel_binding=disable")))
+  end
+
+  # A value that is none of the three, in a Config built by hand, is
+  # refused, not taken as `prefer`.
+  def test_an_unknown_value_in_a_config
+    c = PG.parse_url(url(SERVER, "sslmode=disable")).with(channel_binding: :required)
+    assert_raise_message(/\Achannel_binding: :required\z/) { PG::Connection.open(c) }
+  end
+
+  # `allow` starts in plain, and is not tried again over TLS.
+  def test_require_with_sslmode_allow
+    assert_raise_message(/channel_binding is require, and the connection is not over TLS/) do
+      PG.connect(url(SERVER, "sslmode=allow&channel_binding=require"))
+    end
   end
 
   # The server's answer to an exchange that `make` starts, given the
@@ -142,13 +156,14 @@ class ChannelBindingClientTest < Test::Case
       refused = begin
         PG.connect(host: "127.0.0.1", port: port, user: "u", password: "secret", allow_cleartext: true,
                    require_auth: "password,md5,scram-sha-256,none",
-                   sslmode: tls ? :require : :disable, channel_binding: mode, env: {}).close
+                   sslmode: tls ? :require : :disable, channel_binding: mode, connect_timeout: 10.seconds, env: {}).close
         "connected"
       rescue PG::AuthenticationError => e
         e.message
-      rescue PG::ConnectionError
-        # (The stand-in closed after the answer.)
-        nil
+      rescue PG::ConnectionError => e
+        # (The stand-in closed after the answer; else the client waits for
+        # more, having taken the request.)
+        e.message.include?("no answer") ? "waiting" : nil
       end
       sent = got.await
       refused ? "#{refused}#{sent.empty? ? "" : ", sent #{sent}"}" : sent
@@ -216,6 +231,8 @@ class ChannelBindingClientTest < Test::Case
 
   def test_only_plus_with_disable
     assert_match(/offers SASL with SCRAM-SHA-256-PLUS, .*\(channel_binding is disable\)/, outcome(PLUS, :disable))
+    assert_equal("the server offers SASL with OTHER, and this client speaks SCRAM-SHA-256 and SCRAM-SHA-256-PLUS only",
+                 outcome(b"\x00\x00\x00\x0aOTHER\x00\x00", :prefer))
   end
 
   def test_the_parameter

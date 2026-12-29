@@ -223,6 +223,11 @@ class Connection
   end
 
   private def self.start(config: Config) -> Connection
+    # (A [Config] built by hand: a value that is none of the three must not
+    # pass for `:prefer`.)
+    unless Config.channel_binding?(config.channel_binding)
+      raise ArgumentError.new("channel_binding: #{config.channel_binding.inspect}")
+    end
     # (libpq does the same: a unix socket is never encrypted.)
     return start(config, false) if config.host.start_with?("/")
     case config.sslmode
@@ -1149,7 +1154,7 @@ class Connection
   end
 
   # The SCRAM exchange for a server that offers `mechanisms`, bound to the
-  # TLS connection as `channel_binding` says (pg#17), libpq's rules.
+  # TLS connection as `channel_binding` says (pg#17).
   private def new_scram(mechanisms: Array[String]) -> Scram
     mode = @config.channel_binding
     tls = @io.as?(TLSSocket)
@@ -1162,14 +1167,18 @@ class Connection
     if plus && tls && mode != :disable
       # (Not SCRAM-SHA-256 instead: someone in the middle could then choose
       # it, with a certificate that gives no binding.)
-      binding = tls.tls_server_end_point ||
-        raise(AuthenticationError.new("the server offers #{Scram::MECHANISM_PLUS}, and the signature of its certificate " +
-                                      "gives no channel binding (Ed25519, say); pass channel_binding=disable to connect without one"))
+      binding = tls.tls_server_end_point
+      unless binding
+        advice = mode == :require ? "channel_binding=require needs a certificate signed with RSA or ECDSA and SHA-2" :
+                                    "pass channel_binding=disable to connect without one"
+        raise AuthenticationError.new("the server offers #{Scram::MECHANISM_PLUS}, and the signature of its certificate " +
+                                      "gives no channel binding (Ed25519, say); #{advice}")
+      end
     elsif mode == :require
       raise AuthenticationError.new("channel_binding is require, and the server does not offer #{Scram::MECHANISM_PLUS}")
     elsif !mechanisms.include?(Scram::MECHANISM)
-      raise AuthenticationError.new("the server offers SASL with #{mechanisms.join(", ")}, " +
-                                    "and this client speaks #{Scram::MECHANISM} only#{plus ? " (channel_binding is disable)" : ""}")
+      speaks = plus ? "#{Scram::MECHANISM} only (channel_binding is disable)" : "#{Scram::MECHANISM} and #{Scram::MECHANISM_PLUS} only"
+      raise AuthenticationError.new("the server offers SASL with #{mechanisms.join(", ")}, and this client speaks #{speaks}")
     end
     Scram.new(password, min_iterations: @config.min_scram_iterations, max_iterations: @config.max_scram_iterations,
               binding:, binding_not_offered: !tls.nil? && !plus && mode != :disable)

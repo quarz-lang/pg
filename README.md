@@ -380,6 +380,9 @@ For now, to be revisited:
   (`sslnegotiation=postgres` only): the others raise [ArgumentError].
 - A certificate signed with SHA-3 gives no channel binding (libpq
   binds to it).
+- `sslmode=allow` with `channel_binding=require` always fails: the first
+  attempt is in plain, and is not made again over TLS (libpq does, when
+  the server refuses the plain one). Use `sslmode=require`.
 - With `sslmode=prefer`, a server that agrees to TLS and then fails the
   handshake (a stale `root.crt` included) is an error (libpq tries
   again in plain).

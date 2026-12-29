@@ -22,7 +22,7 @@ Work in progress. What exists:
 
 - `PG.connect(url)` / `PG.connect(host:, port:, user:, password:, ...)`:
   TCP or a unix socket (a `host` starting with `/`), authentication by
-  SCRAM-SHA-256 ([PG::Scram]), md5, cleartext (over a unix socket, or
+  SCRAM-SHA-256 and SCRAM-SHA-256-PLUS ([PG::Scram]), md5, cleartext (over a unix socket, or
   with `allow_cleartext: true`) or trust, `connect_timeout`. md5 and trust
   are accepted only from a server authenticated otherwise (a unix socket,
   or TLS verified against roots) unless `require_auth` (libpq's syntax:
@@ -43,7 +43,7 @@ Work in progress. What exists:
   do not give comes from the environment, as in libpq. The variables
   read are `PGHOST`, `PGPORT`, `PGUSER` (then `USER`), `PGPASSWORD`,
   `PGDATABASE`, `PGAPPNAME`, `PGCONNECT_TIMEOUT`, `PGSSLMODE`,
-  `PGSSLROOTCERT` and `PGOPTIONS`. A value the URL or a keyword gives
+  `PGSSLROOTCERT`, `PGCHANNELBINDING` and `PGOPTIONS`. A value the URL or a keyword gives
   (an empty URL parameter included) is never replaced, and a variable
   set but empty counts as unset. A malformed variable is an
   `ArgumentError` naming it, never quoting its value; several hosts or
@@ -51,11 +51,13 @@ Work in progress. What exists:
   are not read.
 
   So a program that inherits stray variables gets them for whatever
-  its URL omits. Four of them matter for security:
+  its URL omits. Five of them matter for security:
 
   - `PGSSLMODE=disable` turns TLS off where the URL says nothing
     (the default is otherwise `prefer`, or `verify-full` with
     `sslrootcert=system`).
+  - `PGCHANNELBINDING=disable` turns channel binding off where the URL
+    says nothing (the default is otherwise `prefer`).
   - `PGOPTIONS` sets session settings.
   - `PGSSLROOTCERT` changes the roots the server is verified against.
   - `PGPASSWORD` is sent to whatever server asks for a password, as the
@@ -65,7 +67,8 @@ Work in progress. What exists:
   read no environment at all, pass `env: {}` to `PG.parse_url`,
   `PG.connect`, `PG::Pool.new` or `PG::Pool.open` (each defaults to
   the process's `ENV`); `PG::Pool.new(config)` reads nothing beyond
-  its [PG::Config]. [PG::Testing]'s URLs spell `sslmode` (see there).
+  its [PG::Config]. [PG::Testing]'s URLs spell `sslmode` and
+  `channel_binding` (see there).
 
 - TLS over TCP, through Quarz's [TLSSocket] (rustls), as `sslmode`
   (keyword or URL parameter) says; `conn.tls?` tells.
@@ -90,6 +93,27 @@ Work in progress. What exists:
   ```crystal
   PG.connect("postgres://app@db.example/shop?sslmode=verify-full&sslrootcert=/etc/pg/ca.pem")
   ```
+
+- Channel binding, as `channel_binding` (keyword or URL parameter) says:
+  over TLS, SCRAM-SHA-256-PLUS ties the authentication to the server's
+  certificate (`tls-server-end-point`), so that someone in the middle
+  whose certificate the client accepts cannot pass it on.
+
+  | `channel_binding` | |
+  |---|---|
+  | `disable` | never |
+  | `prefer` (the default) | over TLS, when the server offers it |
+  | `require` | always, else [PG::AuthenticationError] before a password or a proof is sent |
+
+  `prefer` is no guarantee: a session in plain, a server that asks for
+  another method, or someone in the middle who reaches the server without
+  TLS goes unnoticed. Only `require` rules these out.
+
+  **A certificate signed with Ed25519, Ed448 or SHA-3 gives no binding**:
+  when its server offers SCRAM-SHA-256-PLUS (PostgreSQL does, over TLS),
+  `prefer`, the default, fails as `require` does. Connect to such a server
+  with `channel_binding=disable`, and verify its certificate
+  (`sslmode=verify-full`).
 
 - `conn.exec(sql)` (simple protocol; several statements: the last
   statement's result; `exec_all` returns all of them) and `conn.query(sql, params)`
@@ -334,7 +358,7 @@ end
   error's message (`src/trace.qz` lists them). With nothing subscribed
   each costs one `Trace.on?` check.
 
-Not yet: COPY, client certificates, channel binding.
+Not yet: COPY, client certificates.
 
 ## Differences from libpq
 
@@ -352,11 +376,14 @@ For now, to be revisited:
   its certificate does not list is refused. For the same reason
   `sslrootcert=system` accepts `verify-ca` (libpq: `verify-full` only).
 - No client certificates (`sslcert`, `sslkey`, `sslpassword`), no
-  revocation lists (`sslcrl`), no channel binding (`channel_binding`
-  may be `disable` or `prefer`, and the client uses SCRAM-SHA-256 even
-  when the server offers SCRAM-SHA-256-PLUS), no direct TLS negotiation
+  revocation lists (`sslcrl`), no direct TLS negotiation
   (`sslnegotiation=postgres` only): the others raise [ArgumentError].
-- With `prefer`, a server that agrees to TLS and then fails the
+- A certificate signed with SHA-3 gives no channel binding (libpq
+  binds to it).
+- `sslmode=allow` with `channel_binding=require` always fails: the first
+  attempt is in plain, and is not made again over TLS (libpq does, when
+  the server refuses the plain one). Use `sslmode=require`.
+- With `sslmode=prefer`, a server that agrees to TLS and then fails the
   handshake (a stale `root.crt` included) is an error (libpq tries
   again in plain).
 - A SCRAM iteration count above 1,000,000 is refused unless the

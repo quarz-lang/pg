@@ -8,7 +8,8 @@
 # `srand` makes predictable.
 #
 # A cluster's URL spells its host, port, user, password and database and
-# `?sslmode=prefer` (append parameters with `&`; a later `sslmode` wins),
+# `?sslmode=prefer&channel_binding=prefer` (append parameters with `&`; a
+# later one wins),
 # so libpq's variables in the developer's environment do not change them
 # (pg#71). `PGSSLROOTCERT`, `PGOPTIONS`, `PGAPPNAME` and
 # `PGCONNECT_TIMEOUT` still reach a test, as for any URL that omits them:
@@ -195,7 +196,7 @@ module Testing
         ssl = "ssl = on\nssl_cert_file = '#{quote(dir)}/server.crt'\nssl_key_file = '#{quote(dir)}/server.key'\n"
       end
       port = start_on_a_free_port(bin, dir, ssl)
-      Server.new("postgres://quarz:#{password}@127.0.0.1:#{port}/postgres?sslmode=prefer", dir, bin)
+      Server.new("postgres://quarz:#{password}@127.0.0.1:#{port}/postgres?sslmode=prefer&channel_binding=prefer", dir, bin)
     rescue Exception => e
       # (A start that timed out may have left the server running.)
       if File.exist?("#{dir}/data/postmaster.pid")

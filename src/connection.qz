@@ -66,6 +66,26 @@ public def connect(url: String, *, env: Hash[String, String] = ENV) -> Connectio
 # queries). A server still on md5 (`password_encryption = md5`) or
 # `trust` over plain TCP needs `require_auth: "md5"` or `"none"` (pg#49).
 # A password in clear also needs `allow_cleartext` over TCP.
+#
+# `channel_binding` says whether SCRAM is bound to the TLS connection
+# (SCRAM-SHA-256-PLUS), so that someone in the middle whose certificate
+# this client accepts cannot pass the exchange on to the server:
+#
+# - `:disable`: never.
+# - `:prefer` (the default): over TLS, when the server offers it. It
+#   guarantees nothing: a server reached in plain, one that asks for
+#   another method, or someone in the middle who reaches the server
+#   without TLS goes unnoticed.
+# - `:require`: always. Anything else is a [PG::AuthenticationError]
+#   before a password or a proof is sent: a session not over TLS (a unix
+#   socket too, and `sslmode` `:allow`, which starts in plain), a server
+#   that does not offer it, or one that asks for another method or none.
+#
+# The binding is a hash of the server's certificate, by the hash of its
+# signature. A certificate whose signature gives none (Ed25519, Ed448,
+# SHA-3: [TLSSocket#tls_server_end_point]) cannot be bound to: when the
+# server offers SCRAM-SHA-256-PLUS, `:prefer` fails too, as libpq does,
+# and such a server needs `channel_binding: :disable`.
 public def connect(*, host: String? = nil, port: Int? = nil, user: String? = nil,
                    password: (String | Bytes::Secret)? = nil, database: String? = nil, application_name: String? = nil,
                    allow_cleartext: Bool = false, connect_timeout: Duration? = nil,
@@ -73,10 +93,11 @@ public def connect(*, host: String? = nil, port: Int? = nil, user: String? = nil
                    max_scram_iterations: Int = Scram::MAX_ITERATIONS,
                    statement_cache_size: Int = Connection::STATEMENT_CACHE_SIZE,
                    sslmode: Symbol? = nil, sslrootcert: String? = nil, options: String? = nil,
-                   require_auth: String? = nil, env: Hash[String, String] = ENV) -> Connection
+                   require_auth: String? = nil, channel_binding: Symbol? = nil,
+                   env: Hash[String, String] = ENV) -> Connection
   Connection.open(Config.from_keywords(host:, port:, user:, password:, database:, application_name:, allow_cleartext:, connect_timeout:,
                                        min_scram_iterations:, max_scram_iterations:, statement_cache_size:, sslmode:, sslrootcert:,
-                                       options:, require_auth:, env:))
+                                       options:, require_auth:, channel_binding:, env:))
 end
 
 
@@ -202,6 +223,7 @@ class Connection
   end
 
   private def self.start(config: Config) -> Connection
+    config.check_channel_binding
     # (libpq does the same: a unix socket is never encrypted.)
     return start(config, false) if config.host.start_with?("/")
     case config.sslmode
@@ -1059,6 +1081,8 @@ class Connection
   # The startup exchange: authentication, then the session's parameters,
   # up to the first ReadyForQuery. Called by [PG.connect].
   def startup
+    # (For a connection made by hand, which `open` did not check.)
+    @config.check_channel_binding
     # The readers of `PG::Row` read ISO dates and floats in full.
     params = { "user" => @config.user, "client_encoding" => "UTF8", "DateStyle" => "ISO",
                "extra_float_digits" => "3" }
@@ -1108,9 +1132,14 @@ class Connection
   # does not list it or, without `require_auth`, when the server is not
   # authenticated and the method would give it something (an md5 value
   # to guess the password from, or the session without any check).
+  # Refuses every method but SCRAM, which alone can bind the channel, when
+  # `channel_binding` is `:require` (pg#17).
   private def allow_method(method: Symbol)
     shown = {password: "a password in clear", md5: "md5 password authentication",
              scram_sha_256: "SCRAM-SHA-256", none: "no authentication"}[method]? || method.to_s
+    if @config.channel_binding == :require && method != :scram_sha_256
+      raise AuthenticationError.new("channel_binding is require, and the server asked for #{shown}, which binds no channel")
+    end
     if (allowed = @config.require_auth)
       return if allowed.include?(method)
       raise AuthenticationError.new("the server asked for #{shown}, which require_auth does not allow")
@@ -1122,7 +1151,41 @@ class Connection
                                   "(a unix socket, or TLS verified against roots); pass require_auth: \"#{name}\" to allow it")
   end
 
+  # The SCRAM exchange for a server that offers `mechanisms`, bound to the
+  # TLS connection as `channel_binding` says (pg#17).
+  private def new_scram(mechanisms: Array[String]) -> Scram
+    mode = @config.channel_binding
+    tls = @io.as?(TLSSocket)
+    plus = mechanisms.include?(Scram::MECHANISM_PLUS)
+    if plus && tls.nil?
+      # (A server offers it over TLS only.)
+      raise AuthenticationError.new("the server offers #{Scram::MECHANISM_PLUS} over a connection without TLS")
+    end
+    binding: Bytes? = nil
+    if plus && tls && mode != :disable
+      # (Not SCRAM-SHA-256 instead: someone in the middle could then choose
+      # it, with a certificate that gives no binding.)
+      binding = tls.tls_server_end_point
+      unless binding
+        advice = mode == :require ? "channel_binding=require needs a certificate signed with RSA or ECDSA and SHA-2" :
+                                    "pass channel_binding=disable to connect without one"
+        raise AuthenticationError.new("the server offers #{Scram::MECHANISM_PLUS}, and the signature of its certificate " +
+                                      "gives no channel binding (Ed25519, say); #{advice}")
+      end
+    elsif mode == :require
+      raise AuthenticationError.new("channel_binding is require, and the server does not offer #{Scram::MECHANISM_PLUS}")
+    elsif !mechanisms.include?(Scram::MECHANISM)
+      speaks = plus ? "#{Scram::MECHANISM} only (channel_binding is disable)" : "#{Scram::MECHANISM} and #{Scram::MECHANISM_PLUS} only"
+      raise AuthenticationError.new("the server offers SASL with #{mechanisms.join(", ")}, and this client speaks #{speaks}")
+    end
+    Scram.new(password, min_iterations: @config.min_scram_iterations, max_iterations: @config.max_scram_iterations,
+              binding:, binding_not_offered: !tls.nil? && !plus && mode != :disable)
+  end
+
   private def authenticate
+    if @config.channel_binding == :require && !tls?
+      raise AuthenticationError.new("channel_binding is require, and the connection is not over TLS")
+    end
     scram: Scram? = nil
     # Whether the server sent its SCRAM challenge (SASLContinue).
     continued = false
@@ -1151,17 +1214,12 @@ class Connection
         allow_method(:md5)
         send(Frontend.password(Connection.md5_password(@config.user, password, salt)))
       in Backend::AuthenticationSASL(mechanisms:)
-        unless mechanisms.include?(Scram::MECHANISM)
-          raise AuthenticationError.new("the server offers SASL with #{mechanisms.join(", ")}, " +
-                                        "and this client speaks #{Scram::MECHANISM} only")
-        end
         refuse_after_sasl(scram)
         asked = true
         allow_method(:scram_sha_256)
-        s = Scram.new(password, min_iterations: @config.min_scram_iterations,
-                      max_iterations: @config.max_scram_iterations)
+        s = new_scram(mechanisms)
         scram = s
-        send(Frontend.sasl_initial_response(Scram::MECHANISM, s.client_first.to_bytes))
+        send(Frontend.sasl_initial_response(s.mechanism, s.client_first.to_bytes))
       in Backend::AuthenticationSASLContinue(data:)
         s = scram || unexpected(m, "before SASL started")
         # One challenge per exchange: answering more would hash again

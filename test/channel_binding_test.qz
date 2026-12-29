@@ -1,0 +1,245 @@
+require "test"
+
+# SCRAM-SHA-256-PLUS (pg#17) against servers of ours over TLS: what each
+# `channel_binding` does, and that the server checks the binding.
+class ChannelBindingTest < Test::Case
+  # A certificate signed with ECDSA and SHA-256, any connection.
+  SERVER = Atom[PG::Testing::Server | String].new("not started")
+  # One signed with Ed25519, which gives no binding.
+  ED25519 = Atom[PG::Testing::Server | String].new("not started")
+
+  override def self.startup
+    SERVER.set(PG::Testing.start_or_reason(certificate: read("server.pem"), private_key: read("server.key")))
+    ED25519.set(PG::Testing.start_or_reason(certificate: read("ed25519.pem"), private_key: read("ed25519.key")))
+  end
+
+  override def self.shutdown
+    [SERVER, ED25519].each do |a|
+      case a.get
+      in PG::Testing::Server => s then s.stop
+      else nil
+      end
+    end
+  end
+
+  def self.read(name: String) -> String = File.read("test/fixtures/tls/#{name}")
+
+  def server(a: Atom[PG::Testing::Server | String]) -> PG::Testing::Server
+    case a.get
+    in PG::Testing::Server => s then s
+    in String => why then omit(why)
+    end
+  end
+
+  def url(a: Atom[PG::Testing::Server | String], params: String) -> String
+    home = ENV["HOME"]? || ""
+    if !home.empty? && File.exist?("#{home}/.postgresql/root.crt")
+      omit("#{home}/.postgresql/root.crt would verify this connection")
+    end
+    "#{server(a).url}&#{params}"
+  end
+
+  def one(url: String) -> Int
+    c = PG.connect(url)
+    n = c.query("SELECT 1 AS one").rows[0].int("one")
+    c.close
+    n
+  end
+
+  def test_each_mode_over_tls
+    ["disable", "prefer", "require"].each do |mode|
+      assert_equal(1, one(url(SERVER, "sslmode=require&channel_binding=#{mode}")), mode)
+    end
+    s = server(SERVER)
+    c = PG.connect(host: "127.0.0.1", port: s.port, user: "quarz", password: s.password, database: "postgres",
+                   sslmode: :verify_full, sslrootcert: "test/fixtures/tls/ca.pem", channel_binding: :require)
+    assert_true(c.tls?)
+    c.close
+  end
+
+  def test_require_needs_tls
+    assert_raise_message(/channel_binding is require, and the connection is not over TLS/) do
+      PG.connect(url(SERVER, "sslmode=disable&channel_binding=require"))
+    end
+    s = server(SERVER)
+    dir = s.socket_dir || omit("not a cluster of ours")
+    assert_raise(PG::AuthenticationError) do
+      PG.connect(host: dir, port: s.port, user: "quarz", password: s.password, database: "postgres",
+                 channel_binding: :require)
+    end
+    assert_equal(1, one(url(SERVER, "sslmode=disable")))
+  end
+
+  # No binding for an Ed25519 certificate: `prefer` fails too, as libpq
+  # does, and says what to do.
+  def test_a_certificate_without_a_binding
+    ["prefer", "require"].each do |mode|
+      e = assert_raise(PG::AuthenticationError) { PG.connect(url(ED25519, "sslmode=require&channel_binding=#{mode}")) }
+      assert_match(/gives no channel binding .* channel_binding=disable/, e.message)
+    end
+    assert_equal(1, one(url(ED25519, "sslmode=require&channel_binding=disable")))
+  end
+
+  # The server's answer to an exchange that `make` starts, given the
+  # connection's own binding: `ok`, or its error's code. (By hand:
+  # `PG.connect` always sends the right one.)
+  def answer(make: (String, Bytes) -> PG::Scram) -> String
+    s = server(SERVER)
+    sock = TCPSocket.new("127.0.0.1", s.port)
+    sock.write(PG::Frontend.ssl_request)
+    assert_equal(b"S", sock.read_bytes(1))
+    tls = TLSSocket.connect(sock, "127.0.0.1", TLS::Config.new(verify: false))
+    password = s.password || flunk("no password")
+    scram = make.call(password, tls.tls_server_end_point || flunk("no binding"))
+    reader = PG::MessageReader.new(tls)
+    tls.write(PG::Frontend.startup({"user" => "quarz", "database" => "postgres"}))
+    loop do
+      case m = reader.read
+      in PG::Backend::AuthenticationSASL(mechanisms:)
+        assert_equal(["SCRAM-SHA-256", "SCRAM-SHA-256-PLUS"], mechanisms.sort)
+        tls.write(PG::Frontend.sasl_initial_response(scram.mechanism, scram.client_first.to_bytes))
+      in PG::Backend::AuthenticationSASLContinue(data:)
+        tls.write(PG::Frontend.sasl_response(scram.client_final(data.decode).to_bytes))
+      in PG::Backend::AuthenticationSASLFinal(data:) then scram.verify(data.decode)
+      in PG::Backend::AuthenticationOk then return "ok"
+      in PG::Backend::ErrorResponse(fields:) then return fields["C"]? || "no code"
+      else flunk("an unexpected message")
+      end
+    end
+  ensure
+    tls&.close
+  end
+
+  def test_the_server_checks_the_binding
+    assert_equal("ok", answer(->(pw: String, b: Bytes) { PG::Scram.new(pw, binding: b) }))
+    assert_equal("ok", answer(->(pw: String, b: Bytes) { PG::Scram.new(pw) }))
+    # Another certificate's, as a man in the middle's client would send.
+    # (28000: "SCRAM channel binding check failed".)
+    assert_equal("28000", answer(->(pw: String, b: Bytes) { PG::Scram.new(pw, binding: Digest::SHA256.digest(b)) }))
+    # `y`, of a client whose list of mechanisms was stripped.
+    assert_equal("28000", answer(->(pw: String, b: Bytes) { PG::Scram.new(pw, binding_not_offered: true) }))
+  end
+end
+
+# Stand-in servers: what the client sends to one that asks as given.
+class ChannelBindingClientTest < Test::Case
+  BOTH = b"\x00\x00\x00\x0aSCRAM-SHA-256-PLUS\x00SCRAM-SHA-256\x00\x00"
+  PLAIN = b"\x00\x00\x00\x0aSCRAM-SHA-256\x00\x00"
+  PLUS = b"\x00\x00\x00\x0aSCRAM-SHA-256-PLUS\x00\x00"
+
+  # The mechanism and the GS2 flag the client answers `request` (an
+  # Authentication message's body) with, over TLS or in plain, or the
+  # message of its AuthenticationError.
+  def outcome(request: Bytes, mode: Symbol, tls: Bool = true) -> String
+    home = ENV["HOME"]? || ""
+    omit("~/.postgresql/root.crt would verify this connection") if File.exist?("#{home}/.postgresql/root.crt")
+    cert = TLS::Testing.self_signed(["127.0.0.1"])
+    config = TLS::ServerConfig.new(certificate: cert.certificate, private_key: cert.private_key)
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.local_address.port
+    result = Task.scope do |scope|
+      got = scope.spawn { ChannelBindingClientTest.stand_in(server.accept, request, tls ? config : nil) }
+      refused = begin
+        PG.connect(host: "127.0.0.1", port: port, user: "u", password: "secret", allow_cleartext: true,
+                   require_auth: "password,md5,scram-sha-256,none",
+                   sslmode: tls ? :require : :disable, channel_binding: mode, env: {}).close
+        "connected"
+      rescue PG::AuthenticationError => e
+        e.message
+      rescue PG::ConnectionError
+        # (The stand-in closed after the answer.)
+        nil
+      end
+      sent = got.await
+      refused ? "#{refused}#{sent.empty? ? "" : ", sent #{sent}"}" : sent
+    end
+    server.close
+    result
+  end
+
+  # Asks with `request`; what the client answers, `mechanism flag` of a
+  # SASL answer (empty: nothing).
+  def self.stand_in(sock: TCPSocket, request: Bytes, config: TLS::ServerConfig?) -> String
+    io: IO = sock
+    if config
+      sock.read_bytes(8)
+      sock.write(b"S")
+      io = config.accept(sock)
+    end
+    size = io.read_bytes(4)
+    io.read_bytes(((size[0] << 24) | (size[1] << 16) | (size[2] << 8) | size[3]) - 4)
+    io.write(PG::Wire.frame('R'.ord, request))
+    io.flush
+    head = io.read_bytes(5)
+    return "" if head.size < 5
+    body = io.read_bytes(((head[1] << 24) | (head[2] << 16) | (head[3] << 8) | head[4]) - 4)
+    io.close
+    # A terminate message, or the mechanism, a NUL, a size, the first message.
+    return "" unless head[0] == 'p'.ord
+    text = body.decode? || return "not text"
+    name, _, rest = text.partition("\x00")
+    return "an answer" unless name.start_with?("SCRAM")
+    "#{name} #{rest[4, rest.size - 4].partition(",")[0]}"
+  rescue IOError, SystemCallError
+    ""
+  end
+
+  def test_what_is_chosen_over_tls
+    assert_equal("SCRAM-SHA-256-PLUS p=tls-server-end-point", outcome(BOTH, :prefer))
+    assert_equal("SCRAM-SHA-256-PLUS p=tls-server-end-point", outcome(BOTH, :require))
+    assert_equal("SCRAM-SHA-256 n", outcome(BOTH, :disable))
+    assert_equal("SCRAM-SHA-256-PLUS p=tls-server-end-point", outcome(PLUS, :prefer))
+    # Not offered: `y`, so that a server that does offer it notices.
+    assert_equal("SCRAM-SHA-256 y", outcome(PLAIN, :prefer))
+    assert_equal("SCRAM-SHA-256 n", outcome(PLAIN, :disable))
+  end
+
+  def test_what_is_chosen_in_plain
+    assert_equal("SCRAM-SHA-256 n", outcome(PLAIN, :prefer, tls: false))
+    [:disable, :prefer].each do |mode|
+      assert_equal("the server offers SCRAM-SHA-256-PLUS over a connection without TLS", outcome(BOTH, mode, tls: false))
+    end
+  end
+
+  # Whatever else the server asks for, `require` sends nothing (and
+  # `require_auth`, which allows them all here, does not weaken it).
+  def test_require_sends_nothing_else
+    assert_equal("channel_binding is require, and the server does not offer SCRAM-SHA-256-PLUS", outcome(PLAIN, :require))
+    [[b"\x00\x00\x00\x00", "no authentication"],
+     [b"\x00\x00\x00\x03", "a password in clear"],
+     [b"\x00\x00\x00\x05salt", "md5 password authentication"]].each do |pair|
+      assert_equal("channel_binding is require, and the server asked for #{pair[1]}, which binds no channel",
+                   outcome(pair[0], :require))
+    end
+    assert_equal("channel_binding is require, and the connection is not over TLS", outcome(PLAIN, :require, tls: false))
+  end
+
+  def test_only_plus_with_disable
+    assert_match(/offers SASL with SCRAM-SHA-256-PLUS, .*\(channel_binding is disable\)/, outcome(PLUS, :disable))
+  end
+
+  def test_the_parameter
+    none = Hash[String, String].new
+    assert_equal(:prefer, PG.parse_url("postgres://h/d", env: none).channel_binding)
+    ["disable", "prefer", "require"].each do |text|
+      assert_equal(text.to_sym, PG.parse_url("postgres://h/d?channel_binding=#{text}", env: none).channel_binding)
+      env = {"PGCHANNELBINDING" => text}
+      assert_equal(text.to_sym, PG.parse_url("postgres://h/d", env: env).channel_binding)
+      assert_equal(text.to_sym, PG::Config.from_keywords(env: env).channel_binding)
+      assert_equal(text.to_sym, PG::Config.from_keywords(channel_binding: text.to_sym, env: none).channel_binding)
+    end
+    env = {"PGCHANNELBINDING" => "disable"}
+    assert_equal(:require, PG.parse_url("postgres://h/d?channel_binding=require", env: env).channel_binding)
+    assert_equal(:prefer, PG::Config.from_keywords(channel_binding: :prefer, env: env).channel_binding)
+    assert_equal(:prefer, PG.parse_url("postgres://h/d", env: {"PGCHANNELBINDING" => ""}).channel_binding)
+    ["", "on", "REQUIRE"].each do |text|
+      assert_raise_message(/\Achannel_binding: not one of disable, prefer, require\z/) do
+        PG.parse_url("postgres://h/d?channel_binding=#{text}", env: none)
+      end
+    end
+    assert_raise_message(/\APGCHANNELBINDING: not one of disable, prefer, require\z/) do
+      PG.parse_url("postgres://h/d", env: {"PGCHANNELBINDING" => "on"})
+    end
+    assert_raise(ArgumentError) { PG.connect(host: "h", channel_binding: :always, env: none) }
+  end
+end

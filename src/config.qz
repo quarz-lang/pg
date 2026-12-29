@@ -44,7 +44,11 @@ data Config(
   # unix socket, or TLS verified against roots) (pg#49).
   require_auth: Array[Symbol]? = nil,
   # The fewest SCRAM iterations the server may ask for ([PG::Scram]).
-  min_scram_iterations: Int = Scram::MIN_ITERATIONS
+  min_scram_iterations: Int = Scram::MIN_ITERATIONS,
+  # Whether SCRAM is bound to the TLS connection (SCRAM-SHA-256-PLUS):
+  # `:disable`, `:prefer` or `:require` ([PG.connect] says what each
+  # does).
+  channel_binding: Symbol = :prefer
 )
   # The configuration as text, the password left out (a configuration is
   # logged, interpolated and printed).
@@ -53,7 +57,7 @@ data Config(
     "#<PG::Config host: #{host.inspect}, port: #{port}, user: #{user.inspect}, password: #{shown}, " \
       "database: #{database.inspect}, application_name: #{application_name.inspect}, " \
       "sslmode: #{sslmode.inspect}, sslrootcert: #{sslrootcert.inspect}, options: #{options.inspect}, " \
-      "require_auth: #{require_auth.inspect}>"
+      "require_auth: #{require_auth.inspect}, channel_binding: #{channel_binding.inspect}>"
   end
 
   override def to_s -> String = inspect
@@ -95,7 +99,8 @@ data Config(
                          max_scram_iterations: Int = Scram::MAX_ITERATIONS,
                          statement_cache_size: Int = Connection::STATEMENT_CACHE_SIZE,
                          sslmode: Symbol? = nil, sslrootcert: String? = nil, options: String? = nil,
-                         require_auth: String? = nil, env: Hash[String, String] = ENV) -> Config
+                         require_auth: String? = nil, channel_binding: Symbol? = nil,
+                         env: Hash[String, String] = ENV) -> Config
     if statement_cache_size < 0 || statement_cache_size > 999_999
       raise ArgumentError.new("statement_cache_size: #{statement_cache_size}")
     end
@@ -103,15 +108,18 @@ data Config(
       raise ArgumentError.new("sslmode: #{mode.inspect}") unless Config.sslmode?(mode)
     end
     raise ArgumentError.new("sslrootcert: empty") if sslrootcert == ""
+    if (binding = channel_binding)
+      raise ArgumentError.new("channel_binding: #{binding.inspect}") unless Config.channel_binding?(binding)
+    end
     config = Config.new(host: host || "localhost", port: port || 5432, user: user || "", password:, database:,
                         application_name:, allow_cleartext:, connect_timeout:, max_scram_iterations:,
                         statement_cache_size:, sslmode: Config.sslmode(sslmode, sslrootcert),
                         sslrootcert:, options:, require_auth: (t = require_auth) ? Config.require_auth(t) : nil,
-                        min_scram_iterations:)
+                        min_scram_iterations:, channel_binding: channel_binding || :prefer)
     given = [["host", host.nil?], ["port", port.nil?], ["user", user.nil?], ["password", password.nil?],
              ["database", database.nil?], ["application_name", application_name.nil?],
              ["connect_timeout", connect_timeout.nil?], ["sslmode", sslmode.nil?], ["sslrootcert", sslrootcert.nil?],
-             ["options", options.nil?]].reject { |pair| pair[1] }.map { |pair| pair[0] }
+             ["options", options.nil?], ["channel_binding", channel_binding.nil?]].reject { |pair| pair[1] }.map { |pair| pair[0] }
     Config.with_env(config, given, env)
   end
 end
@@ -143,10 +151,10 @@ data UrlPair = (raw: String, name: String, value: String)
 # (server settings for the session, `-c name=value` each, as libpq
 # sends them: [Config#options]) and `require_auth` (libpq's list of the
 # authentication methods allowed: [Config.require_auth]) are read.
-# `channel_binding` may be `disable` or `prefer` (no channel binding
-# either way) and `sslnegotiation` `postgres`.
-# Client certificates (`sslcert`, `sslkey`, `sslpassword`), `sslcrl`
-# and `channel_binding=require` are not supported: they raise
+# So is `channel_binding` (`disable`, `prefer`, the default, or `require`:
+# see [PG.connect]). `sslnegotiation` may only be `postgres`.
+# Client certificates (`sslcert`, `sslkey`, `sslpassword`) and `sslcrl`
+# are not supported: they raise
 # [ArgumentError], as does a malformed URL or an unknown parameter. The
 # messages name what is wrong (the scheme, the user information, the
 # host or port, a parameter) and never quote the URL or a value in it,
@@ -155,14 +163,15 @@ data UrlPair = (raw: String, name: String, value: String)
 # What the URL does not give comes from libpq's environment variables,
 # as in libpq (pg#71): `PGHOST`, `PGPORT`, `PGUSER` (then `USER`, then
 # `postgres`), `PGPASSWORD`, `PGDATABASE`, `PGAPPNAME`,
-# `PGCONNECT_TIMEOUT`, `PGSSLMODE`, `PGSSLROOTCERT` and `PGOPTIONS`, read
-# from `env` (the process's environment by default; `env: {}` reads
+# `PGCONNECT_TIMEOUT`, `PGSSLMODE`, `PGSSLROOTCERT`, `PGCHANNELBINDING`
+# and `PGOPTIONS`, read from `env` (the process's environment by default; `env: {}` reads
 # none). A value the URL gives, empty included (`?options=`), is never
 # taken from the environment; a variable set but empty is not set. A
 # malformed variable raises [ArgumentError] naming it, never quoting its
 # value; `PGHOST` and `PGPORT` with several hosts or ports (`a,b`) are
 # refused. `PGPASSWORD` is the password of whatever user connects, and
-# `PGSSLMODE` may weaken TLS below the default `prefer` (`disable`): a
+# `PGSSLMODE` and `PGCHANNELBINDING` may weaken the connection below the
+# default `prefer` (`disable`): a
 # URL that must not depend on the environment spells these out.
 # `PGPASSFILE` (`~/.pgpass`) and `PGSERVICE` are not read.
 #
@@ -203,6 +212,7 @@ def read_url(url: String) -> [Config, Array[String]]
   sslrootcert: String? = nil
   options: String? = nil
   require_auth: Array[Symbol]? = nil
+  channel_binding = :prefer
   given: Array[String] = []
   given = given.push("host") unless host.empty?
   given = given.push("port") unless parts.port.empty?
@@ -236,10 +246,7 @@ def read_url(url: String) -> [Config, Array[String]]
     when "sslrootcert"
       raise ArgumentError.new("sslrootcert: empty") if value.empty?
       sslrootcert = value
-    when "channel_binding"
-      unless value == "disable" || value == "prefer"
-        raise ArgumentError.new("channel_binding: this client has no channel binding (disable or prefer only)")
-      end
+    when "channel_binding" then channel_binding = Config.channel_binding(value)
     when "options" then options = value
     when "require_auth" then require_auth = Config.require_auth(value)
     when "sslnegotiation"
@@ -261,7 +268,8 @@ def read_url(url: String) -> [Config, Array[String]]
                       connect_timeout: connect_timeout, max_scram_iterations: max_scram_iterations,
                       statement_cache_size: statement_cache_size,
                       sslmode: Config.sslmode(sslmode, sslrootcert), sslrootcert: sslrootcert,
-                      options: options, require_auth: require_auth, min_scram_iterations: min_scram_iterations)
+                      options: options, require_auth: require_auth, min_scram_iterations: min_scram_iterations,
+                      channel_binding: channel_binding)
   [config, given]
 end
 
@@ -283,7 +291,8 @@ extension Config
     {"host" => "PGHOST", "port" => "PGPORT", "user" => "PGUSER", "password" => "PGPASSWORD",
                    "database" => "PGDATABASE", "application_name" => "PGAPPNAME",
                    "connect_timeout" => "PGCONNECT_TIMEOUT", "sslmode" => "PGSSLMODE",
-                   "sslrootcert" => "PGSSLROOTCERT", "options" => "PGOPTIONS"}
+                   "sslrootcert" => "PGSSLROOTCERT", "options" => "PGOPTIONS",
+                   "channel_binding" => "PGCHANNELBINDING"}
   end
 
   # :nodoc:
@@ -334,6 +343,9 @@ extension Config
     end
     if (o = ungiven.call("options"))
       c = c.with(options: o)
+    end
+    if (b = ungiven.call("channel_binding"))
+      c = c.with(channel_binding: Config.channel_binding(b, what: "PGCHANNELBINDING"))
     end
     mode: Symbol? = nil
     if given.include?("sslmode")
@@ -446,6 +458,19 @@ extension Config
   def self.sslmode?(mode: Symbol) -> Bool
     [:disable, :allow, :prefer, :require, :verify_ca, :verify_full].include?(mode)
   end
+
+  # The `channel_binding` a URL spells, as a Symbol. Raises
+  # [ArgumentError] for another value than `disable`, `prefer` and
+  # `require` (`what` names it in the error).
+  def self.channel_binding(text: String, *, what: String = "channel_binding") -> Symbol
+    mode = text.to_sym
+    raise ArgumentError.new("#{what}: not one of disable, prefer, require") unless channel_binding?(mode)
+    mode
+  end
+
+  # Whether `mode` is a value of `channel_binding`: `:disable`,
+  # `:prefer` or `:require`.
+  def self.channel_binding?(mode: Symbol) -> Bool = [:disable, :prefer, :require].include?(mode)
 
   # A connect timeout in whole seconds, 0 meaning none (nil), as libpq's
   # (`what` names it in the error).

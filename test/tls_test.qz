@@ -89,8 +89,7 @@ class TlsTest < Test::Case
     c.close
   end
 
-  # The server offers SCRAM-SHA-256-PLUS over TLS too; the client keeps
-  # SCRAM-SHA-256 (no channel binding).
+  # (What each `channel_binding` does: test/channel_binding_test.qz.)
   def test_scram_over_tls
     c = PG.connect(ssl_url("sslmode=require&channel_binding=prefer"))
     assert_true(c.tls?)
@@ -393,7 +392,7 @@ class TlsClientTest < Test::Case
 
   def test_unsupported_parameters
     ["sslcert=c.pem", "sslkey=c.key", "sslpassword=x", "sslcrl=crl.pem", "sslcrldir=crls",
-     "channel_binding=require", "sslnegotiation=direct"].each do |param|
+     "sslnegotiation=direct"].each do |param|
       name = param.split("=")[0]
       e = assert_raise(ArgumentError) { PG.parse_url("postgres://h/d?#{param}") }
       assert_true(e.message.include?(name), e.message)

@@ -1,10 +1,16 @@
-# The client side of SCRAM-SHA-256 (RFC 5802, RFC 7677), as PostgreSQL
-# runs it: without channel binding (`n,,`), and with the user name left
-# empty, since the server takes the startup message's.
+# The client side of SCRAM-SHA-256 and SCRAM-SHA-256-PLUS (RFC 5802, RFC
+# 7677), as PostgreSQL runs them: with the user name left empty, since the
+# server takes the startup message's. SCRAM-SHA-256-PLUS binds the exchange
+# to the TLS connection it runs over (`binding`, the connection's
+# [TLSSocket#tls_server_end_point]), so that a man in the middle with a
+# TLS connection to each side cannot pass it on.
 #
 # ```
 # s = PG::Scram.new("pencil", nonce: "rOprNGfwEbeRWgbNEkqO", user: "user")
 # s.client_first   # => "n,,n=user,r=rOprNGfwEbeRWgbNEkqO"
+# b = PG::Scram.new("pencil", nonce: "rOprNGfwEbeRWgbNEkqO", binding: b"hash")
+# b.mechanism      # => "SCRAM-SHA-256-PLUS"
+# b.client_first   # => "p=tls-server-end-point,,n=,r=rOprNGfwEbeRWgbNEkqO"
 # ```
 #
 # The password is used as it is (a [Bytes::Secret] too, with no [String]
@@ -12,8 +18,12 @@
 # the password is valid for it, changes only passwords with characters
 # beyond ASCII that it maps or forbids, so such a password may be refused.
 class Scram
-  # The mechanism's name, as the server lists it.
+  # The name of the mechanism without channel binding, as the server
+  # lists it.
   MECHANISM = "SCRAM-SHA-256"
+
+  # The name of the mechanism with channel binding.
+  MECHANISM_PLUS = "SCRAM-SHA-256-PLUS"
 
   # The most PBKDF2 rounds a server may ask for, unless the connection
   # says otherwise (`max_scram_iterations`): the server is not trusted
@@ -38,6 +48,9 @@ class Scram
   @user: String
   @min_iterations: Int
   @max_iterations: Int
+  # The GS2 header, and the binding data after it in `c=`.
+  @gs2_header: String
+  @binding: Bytes?
   var @auth_message: String? = nil
   var @server_signature: Bytes? = nil
   var @verified: Bool = false
@@ -47,8 +60,23 @@ class Scram
   # cryptographic source ([Crypto.random_bytes]), not from [Random], which
   # `srand` repeats and whose output on the wire would give its state away
   # (#50).
+  #
+  # `binding` is the connection's `tls-server-end-point` data: with it the
+  # exchange is SCRAM-SHA-256-PLUS. Without it, `binding_not_offered` says
+  # that this client would bind but the server does not offer
+  # SCRAM-SHA-256-PLUS (the GS2 flag `y`): a server that does offer it then
+  # refuses, since someone in the middle took it off the list.
   def initialize(@password: String | Bytes::Secret, nonce: String? = nil, user: String = "",
-                 min_iterations: Int = MIN_ITERATIONS, max_iterations: Int = MAX_ITERATIONS)
+                 min_iterations: Int = MIN_ITERATIONS, max_iterations: Int = MAX_ITERATIONS,
+                 binding: Bytes? = nil, binding_not_offered: Bool = false)
+    @binding = binding
+    @gs2_header = if binding
+                    "p=tls-server-end-point,,"
+                  elsif binding_not_offered
+                    "y,,"
+                  else
+                    "n,,"
+                  end
     @min_iterations = min_iterations
     @max_iterations = max_iterations
     @nonce = nonce || Base64.encode(Crypto.random_bytes(18))
@@ -59,7 +87,11 @@ class Scram
   override def inspect -> String = "#<PG::Scram verified: #{@verified}>"
 
   # The first message: the GS2 header and the bare part.
-  def client_first -> String = "n,,#{first_bare}"
+  def client_first -> String = "#{@gs2_header}#{first_bare}"
+
+  # The name of the mechanism this exchange runs: [MECHANISM_PLUS] with
+  # a channel binding, else [MECHANISM].
+  def mechanism -> String = @binding ? MECHANISM_PLUS : MECHANISM
 
   # The final message, answering the server's first message. Raises
   # [PG::AuthenticationError] when that message is malformed or its nonce
@@ -83,7 +115,12 @@ class Scram
     salted = Scram.salted_password(@password, decode(salt), rounds)
     client_key = Digest::HMAC.sha256(salted, "Client Key")
     stored_key = Digest::SHA256.digest(client_key)
-    without_proof = "c=biws,r=#{nonce}"
+    channel = Bytes::Builder.new
+    channel << @gs2_header.to_bytes
+    if (data = @binding)
+      channel << data
+    end
+    without_proof = "c=#{Base64.encode(channel.drain)},r=#{nonce}"
     auth = "#{first_bare},#{server_first},#{without_proof}"
     signature = Digest::HMAC.sha256(stored_key, auth)
     proof = Bytes.from(client_key.to_a.zip(signature.to_a).map { |a, b| a ^ b })

@@ -17,6 +17,25 @@ class ScramTest < Test::Case
     assert_true(s.verified?)
   end
 
+  # The same exchange with a channel binding, and with the flag `y`: the
+  # proofs computed by a separate program (Python's hmac and hashlib),
+  # which gives RFC 7677's for `n`.
+  def test_channel_binding
+    s = PG::Scram.new("pencil", nonce: "rOprNGfwEbeRWgbNEkqO", user: "user", binding: Bytes.from((0...32).to_a))
+    assert_equal("SCRAM-SHA-256-PLUS", s.mechanism)
+    assert_equal("p=tls-server-end-point,,n=user,r=rOprNGfwEbeRWgbNEkqO", s.client_first)
+    assert_equal("c=cD10bHMtc2VydmVyLWVuZC1wb2ludCwsAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=," +
+                 "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=nY1Wus9a+gM2DrbQ1msXFgyhW6KM5ktOxWiU+/P/EGY=",
+                 s.client_final(SERVER_FIRST))
+    assert_nothing_raised { s.verify("v=RwppMGddhz/J0lFYaRReBjXcQeNUFP5Qc76Lo5Exrig=") }
+    s = PG::Scram.new("pencil", nonce: "rOprNGfwEbeRWgbNEkqO", user: "user", binding_not_offered: true)
+    assert_equal("SCRAM-SHA-256", s.mechanism)
+    assert_equal("y,,n=user,r=rOprNGfwEbeRWgbNEkqO", s.client_first)
+    assert_equal("c=eSws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=FoqiHTtQEDE8lz1CdaEe3tK4mS+iMDTl77SPyDS53DY=",
+                 s.client_final(SERVER_FIRST))
+    assert_equal("SCRAM-SHA-256", scram.mechanism)
+  end
+
   # A Bytes::Secret password: the same exchange.
   def test_rfc7677_exchange_with_a_secret
     s = PG::Scram.new(Bytes::Secret.of(b"pencil"), nonce: "rOprNGfwEbeRWgbNEkqO", user: "user")

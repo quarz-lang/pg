@@ -85,6 +85,9 @@ class ChannelBindingTest < Test::Case
   def test_an_unknown_value_in_a_config
     c = PG.parse_url(url(SERVER, "sslmode=disable")).with(channel_binding: :required)
     assert_raise_message(/\Achannel_binding: :required\z/) { PG::Connection.open(c) }
+    sock = TCPSocket.new("127.0.0.1", c.port)
+    assert_raise_message(/\Achannel_binding: :required\z/) { PG::Connection.new(c, sock).startup }
+    sock.close
   end
 
   # `allow` starts in plain, and is not tried again over TLS.

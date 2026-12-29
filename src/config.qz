@@ -468,6 +468,14 @@ extension Config
     mode
   end
 
+  # :nodoc:
+  # Raises [ArgumentError] when `channel_binding` is none of its three
+  # values, which a configuration built by hand may hold: it must not pass
+  # for `:prefer`.
+  def check_channel_binding
+    raise ArgumentError.new("channel_binding: #{channel_binding.inspect}") unless Config.channel_binding?(channel_binding)
+  end
+
   # Whether `mode` is a value of `channel_binding`: `:disable`,
   # `:prefer` or `:require`.
   def self.channel_binding?(mode: Symbol) -> Bool = [:disable, :prefer, :require].include?(mode)

@@ -223,11 +223,7 @@ class Connection
   end
 
   private def self.start(config: Config) -> Connection
-    # (A [Config] built by hand: a value that is none of the three must not
-    # pass for `:prefer`.)
-    unless Config.channel_binding?(config.channel_binding)
-      raise ArgumentError.new("channel_binding: #{config.channel_binding.inspect}")
-    end
+    config.check_channel_binding
     # (libpq does the same: a unix socket is never encrypted.)
     return start(config, false) if config.host.start_with?("/")
     case config.sslmode
@@ -1085,6 +1081,8 @@ class Connection
   # The startup exchange: authentication, then the session's parameters,
   # up to the first ReadyForQuery. Called by [PG.connect].
   def startup
+    # (For a connection made by hand, which `open` did not check.)
+    @config.check_channel_binding
     # The readers of `PG::Row` read ISO dates and floats in full.
     params = { "user" => @config.user, "client_encoding" => "UTF8", "DateStyle" => "ISO",
                "extra_float_digits" => "3" }
